@@ -1,5 +1,5 @@
 // Workspace setup and the context object that case checks run against.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -24,6 +24,33 @@ export function sh(cmd, args, opts = {}) {
     timedOut: r.error?.code === "ETIMEDOUT",
     error: r.error?.message,
   };
+}
+
+// The same as `sh`, without blocking, so several agents can run at once.
+export function shAsync(cmd, args, { input, timeout, ...opts } = {}) {
+  return new Promise((done) => {
+    const child = spawn(cmd, args, { ...opts, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    const timer = timeout
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGKILL");
+        }, timeout)
+      : null;
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      done({ status: 1, stdout, stderr, timedOut, error: err.message });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      done({ status: code ?? 1, stdout, stderr, timedOut });
+    });
+    child.stdin.end(input ?? "");
+  });
 }
 
 const git = (ws, ...args) => sh("git", args, { cwd: ws });

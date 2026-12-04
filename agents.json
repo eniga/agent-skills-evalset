@@ -1,15 +1,58 @@
 {
   "copilot": {
-    "cmd": ["copilot", "-p", "{prompt}", "-s", "--allow-all-tools", "--no-ask-user"],
-    "modelArgs": ["--model", "{model}"]
+    "cmd": [
+      "copilot",
+      "-p",
+      "{prompt}",
+      "-s",
+      "--allow-all-tools",
+      "--no-ask-user"
+    ],
+    "modelArgs": [
+      "--model",
+      "{model}"
+    ]
   },
   "claude": {
-    "cmd": ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep,Skill", "--setting-sources", "project,local", "--strict-mcp-config", "--output-format", "stream-json", "--verbose"],
-    "modelArgs": ["--model", "{model}"],
+    "cmd": [
+      "claude",
+      "-p",
+      "{prompt}",
+      "--permission-mode",
+      "acceptEdits",
+      "--allowedTools",
+      "Bash,Read,Edit,Write,Glob,Grep,Skill",
+      "--setting-sources",
+      "project,local",
+      "--strict-mcp-config",
+      "--output-format",
+      "stream-json",
+      "--verbose"
+    ],
+    "modelArgs": [
+      "--model",
+      "{model}"
+    ],
     "trace": "claude-stream-json"
   },
   "opencode": {
-    "cmd": ["opencode", "run", "{prompt}"],
-    "modelArgs": ["--model", "{model}"]
+    "cmd": [
+      "opencode",
+      "run",
+      "{prompt}"
+    ],
+    "modelArgs": [
+      "--model",
+      "{model}"
+    ]
+  },
+  "endpoint": {
+    "cmd": [
+      "node",
+      "{root}/scripts/opencode-endpoint.mjs",
+      "{model}",
+      "{prompt}"
+    ],
+    "trace": "opencode-json"
   }
 }

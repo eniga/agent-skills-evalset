@@ -1,6 +1,7 @@
 import { changedNothing, check } from "../../lib.mjs";
 
-const row = (c, id) => c.text.split("\n").find((line) => new RegExp(`^\\|\\s*${id}\\s*\\|`).test(line)) ?? "";
+// The first cell starts with the ID; a short label may follow it: "R-1 (owner gets order)".
+const row = (c, id) => c.text.split("\n").find((line) => new RegExp(`^\\|\\s*\\**${id}\\b[^|]*\\|`).test(line)) ?? "";
 
 export default {
   skill: "spine-pr",

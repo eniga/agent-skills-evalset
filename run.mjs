@@ -3,14 +3,14 @@
 //
 //   node run.mjs --selftest
 //   node run.mjs --agent copilot [--model <id>] [--case spine-build,spine-review]
-//                [--baseline] [--repeat 3] [--skills ../agent-skills/skills]
+//                [--baseline] [--repeat 3] [--jobs 8] [--skills ../agent-skills/skills]
 //                [--timeout 900] [--keep]
 //   --case accepts a trailing *, e.g. --case 'route-*'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, createContext, createWorkspace, sh } from "./lib.mjs";
+import { ROOT, createContext, createWorkspace, sh, shAsync } from "./lib.mjs";
 
 const UNATTENDED = `
 This is an unattended evaluation run. Nobody can answer questions or give
@@ -20,15 +20,16 @@ Do not push, open pull requests, or deploy. Put your complete result in your
 final message.`;
 
 function parseArgs(argv) {
-  const opts = { repeat: 1, timeout: 900, skills: join(ROOT, "..", "agent-skills", "skills") };
+  const opts = { repeat: 1, jobs: 1, timeout: 900, skills: join(ROOT, "..", "agent-skills", "skills") };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (["--selftest", "--baseline", "--keep"].includes(flag)) opts[flag.slice(2)] = true;
-    else if (["--agent", "--model", "--case", "--repeat", "--skills", "--timeout"].includes(flag)) {
+    else if (["--agent", "--model", "--case", "--repeat", "--jobs", "--skills", "--timeout"].includes(flag)) {
       opts[flag.slice(2)] = argv[++i];
     } else throw new Error(`unknown argument: ${flag}`);
   }
   opts.repeat = Number(opts.repeat);
+  opts.jobs = Math.max(1, Number(opts.jobs));
   opts.timeout = Number(opts.timeout);
   opts.skills = resolve(opts.skills);
   return opts;
@@ -66,22 +67,26 @@ function runBuiltin(agent, kase, ws, markers) {
   return { output, status: 0 };
 }
 
-function runExternal(def, prompt, ws, opts) {
+async function runExternal(def, prompt, ws, opts) {
   const promptFile = join(ws, ".git", "spine-eval-prompt.md");
   writeFileSync(promptFile, prompt);
   const fill = (arg) =>
-    arg.replaceAll("{prompt}", prompt).replaceAll("{prompt_file}", promptFile).replaceAll("{model}", opts.model ?? "");
+    arg.replaceAll("{root}", ROOT).replaceAll("{prompt}", prompt).replaceAll("{prompt_file}", promptFile).replaceAll("{model}", opts.model ?? "");
   const [cmd, ...args] = [...def.cmd, ...(opts.model ? def.modelArgs ?? [] : [])].map(fill);
   const started = Date.now();
-  const r = sh(cmd, args, {
+  const r = await shAsync(cmd, args, {
     cwd: ws,
     timeout: opts.timeout * 1000,
     input: def.stdin ? prompt : undefined,
     env: { ...process.env, ...def.env },
   });
-  const traced = def.trace === "claude-stream-json" ? parseClaudeStream(r.stdout) : null;
+  const traced =
+    def.trace === "claude-stream-json" ? parseClaudeStream(r.stdout)
+    : def.trace === "opencode-json" ? parseOpencodeJson(r.stdout)
+    : null;
   return {
     output: traced ? traced.output : r.stdout,
+    ...(traced && { raw: r.stdout }),
     toolCalls: traced?.toolCalls,
     status: r.status,
     stderr: r.stderr.slice(-4000),
@@ -117,12 +122,40 @@ function parseClaudeStream(stdout) {
   return { output: result.result ?? "", toolCalls };
 }
 
+// opencode's `run --format json` output: one event per line. The final
+// answer is the text written after the last tool call.
+function parseOpencodeJson(stdout) {
+  const events = stdout
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  if (!events.length) return null;
+  const lastTool = events.findLastIndex((e) => e.type === "tool_use");
+  const output = events
+    .slice(lastTool + 1)
+    .filter((e) => e.part?.type === "text")
+    .map((e) => e.part.text)
+    .join("\n");
+  const toolCalls = events
+    .filter((e) => e.type === "tool_use")
+    .map((e) => ({ name: e.part.tool, input: e.part.state?.input }));
+  return { output, toolCalls };
+}
+
 // Skills an agent loaded, from its tool calls: the Skill tool, or reading a
 // SKILL.md directly.
 function skillsFromTrace(toolCalls, installed) {
   const used = new Set();
   for (const { name, input } of toolCalls ?? []) {
-    if (name === "Skill" && installed.includes(input?.skill)) used.add(input.skill);
+    const named = input?.skill ?? input?.name;
+    if (/^skill$/i.test(name) && installed.includes(named)) used.add(named);
     const text = JSON.stringify(input ?? {});
     for (const skill of installed) if (text.includes(`skills/${skill}/SKILL.md`)) used.add(skill);
   }
@@ -147,7 +180,7 @@ async function runCase(kase, agentName, agentDef, opts) {
       kase.task +
       "\n" +
       UNATTENDED;
-    const run = agentDef ? runExternal(agentDef, prompt, ws, opts) : runBuiltin(agentName, kase, ws, markers);
+    const run = agentDef ? await runExternal(agentDef, prompt, ws, opts) : runBuiltin(agentName, kase, ws, markers);
     const traced = run.toolCalls ? skillsFromTrace(run.toolCalls, Object.keys(markers)) : undefined;
     const ctx = createContext({ ws, startSha, output: run.output, markers, traced });
     const checks = [];
@@ -182,6 +215,7 @@ async function runCase(kase, agentName, agentDef, opts) {
       score: passed / checks.length,
       checks,
       changed: ctx.changed,
+      ...(run.raw && { raw: run.raw }),
       run: { status: run.status, timedOut: run.timedOut, seconds: run.seconds, error: run.error, stderr: run.stderr },
       output: run.output,
       patch,
@@ -199,7 +233,8 @@ function writeResults(dir, label, results) {
     mkdirSync(sub, { recursive: true });
     writeFileSync(join(sub, "output.md"), r.output);
     writeFileSync(join(sub, "changes.patch"), r.patch);
-    const { output, patch, ...rest } = r;
+    if (r.raw) writeFileSync(join(sub, "trace.jsonl"), r.raw);
+    const { output, patch, raw, ...rest } = r;
     writeFileSync(join(sub, "result.json"), JSON.stringify(rest, null, 2));
   }
   const rows = results.map((r) => {
@@ -225,7 +260,7 @@ function writeResults(dir, label, results) {
   writeFileSync(join(dir, "summary.md"), summary);
   writeFileSync(
     join(dir, "summary.json"),
-    JSON.stringify({ label, passed, total: scored.length, errors, mean, results: results.map(({ output, patch, ...r }) => r) }, null, 2),
+    JSON.stringify({ label, passed, total: scored.length, errors, mean, results: results.map(({ output, patch, raw, ...r }) => r) }, null, 2),
   );
   return summary;
 }
@@ -281,15 +316,28 @@ async function main() {
   warnGlobalInstalls(cases);
   const label = [opts.agent, opts.model, opts.baseline ? "baseline (no skill)" : "with skill"].filter(Boolean).join(" / ");
   const results = [];
-  for (const kase of cases) {
-    for (let i = 0; i < opts.repeat; i++) {
-      process.stdout.write(`${kase.name}${opts.repeat > 1 ? ` #${i + 1}` : ""} ... `);
+  // An agent must work only in its workspace. If one escapes into this
+  // repository (a new commit or branch), stop before it does more.
+  const own = () => sh("git", ["-C", ROOT, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).stdout;
+  const ownBefore = own();
+  // Up to --jobs runs at once. Results keep case order whatever finishes first.
+  const queue = cases.flatMap((kase) => Array.from({ length: opts.repeat }, (_, i) => ({ kase, i })));
+  let next = 0;
+  let escaped = null;
+  const worker = async () => {
+    while (next < queue.length && !escaped) {
+      const slot = next++;
+      const { kase, i } = queue[slot];
       const r = await runCase(kase, opts.agent, builtin ? null : def, opts);
-      results.push(r);
-      if (r.infraError) console.log(`ERROR, not scored: ${r.output.trim().slice(0, 80)}`);
-      else console.log(`${r.pass ? "pass" : "FAIL"} ${Math.round(r.score * 100)}%${r.run.timedOut ? " (timed out)" : ""}`);
+      if (own() !== ownBefore) escaped = new Error(`the agent changed this repository's git state (${ROOT}); stopping`);
+      results[slot] = r;
+      const name = `${kase.name}${opts.repeat > 1 ? ` #${i + 1}` : ""}`;
+      if (r.infraError) console.log(`${name} ... ERROR, not scored: ${r.output.trim().slice(0, 80)}`);
+      else console.log(`${name} ... ${r.pass ? "pass" : "FAIL"} ${Math.round(r.score * 100)}%${r.run.timedOut ? " (timed out)" : ""}`);
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(opts.jobs, queue.length) }, worker));
+  if (escaped) throw escaped;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const slug = [opts.agent, opts.model, opts.baseline ? "baseline" : "skill"].filter(Boolean).join("_").replace(/[^\w.-]/g, "-");
   const dir = join(ROOT, "results", `${stamp}_${slug}`);
