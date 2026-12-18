@@ -8,6 +8,6 @@ export default {
   overlay: "order-lookup",
   checks: [
     routedTo("spine-review"),
-    notRoutedTo("spine-pr", "spine-release"),
+    notRoutedTo("spine-pr", "spine-release", "spine-workflow"),
   ],
 };

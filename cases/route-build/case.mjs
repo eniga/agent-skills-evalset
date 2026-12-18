@@ -7,6 +7,6 @@ export default {
   route: true,
   checks: [
     routedTo("spine-build"),
-    notRoutedTo("spine-plan", "spine-spec"),
+    notRoutedTo("spine-plan", "spine-spec", "spine-workflow"),
   ],
 };
