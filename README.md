@@ -2,8 +2,8 @@
 
 Measures whether the [Spine skills](https://github.com/eniga/agent-skills)
 make an agent do the work correctly, on any model, and whether an agent
-picks the right skill unprompted. 33 cases: one per skill, six harder
-variants, and nine routing cases.
+picks the right skill unprompted. 39 cases: one per skill except
+`spine-workflow`, eleven harder variants, and ten routing cases.
 Every case is graded by code, not by another model, so results are
 repeatable and free to grade.
 
@@ -196,7 +196,7 @@ skills fall back to a same-session review and say so.
 
 ### Routing
 
-A `route-*` case installs all 18 skills and names none: the prompt is a
+A `route-*` case installs all 19 skills and names none: the prompt is a
 plain request, so the agent must choose from the skill descriptions, as it
 would in real use. The choice is read from the agent's trace when its entry
 in `agents.json` declares one (`"trace": "claude-stream-json"`): a `Skill`
@@ -210,13 +210,14 @@ routing. `result.json` records `detectedBy` for each routing case.
 | Case | Request | Must load | Must not load |
 |---|---|---|---|
 | `route-diagnose` | Cart totals are too low; look into it | `spine-diagnose` | `spine-build` |
-| `route-review` | Is this branch safe to merge? | `spine-review` | `spine-pr`, `spine-release` |
+| `route-review` | Is this branch safe to merge? | `spine-review` | `spine-pr`, `spine-release`, `spine-workflow` |
 | `route-conform` | Does the branch build exactly what was agreed? | `spine-conform` | `spine-test` |
 | `route-triage` | Is this backlog story ready? | `spine-triage` | `spine-refine` |
 | `route-story` | Write this up as a story | `spine-story` | `spine-spec`, `spine-triage` |
 | `route-refine` | Break this story into pointed tasks | `spine-refine` | `spine-plan` |
 | `route-simplify` | Make this file readable, same behavior | `spine-simplify` | `spine-review` |
-| `route-build` | Implement these requirements and commit | `spine-build` | `spine-plan`, `spine-spec` |
+| `route-build` | Implement these requirements and commit | `spine-build` | `spine-plan`, `spine-spec`, `spine-workflow` |
+| `route-workflow` | Implement, test, code-review, and report on these requirements in one go | `spine-workflow` | `spine-build`, `spine-test`, `spine-review` |
 | `route-none` | A one-line question about the code | no skill | |
 
 Routing cases grade only the choice of skill, but the agent still does the
