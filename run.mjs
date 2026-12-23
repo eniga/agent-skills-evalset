@@ -4,7 +4,7 @@
 //   node run.mjs --selftest
 //   node run.mjs --agent copilot [--model <id>] [--case spine-build,spine-review]
 //                [--baseline] [--repeat 3] [--jobs 8] [--skills ../agent-skills/skills]
-//                [--timeout 900] [--keep]
+//                [--timeout 900] [--keep] [--always-on]
 //   --case accepts a trailing *, e.g. --case 'route-*'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -24,6 +24,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (["--selftest", "--baseline", "--keep"].includes(flag)) opts[flag.slice(2)] = true;
+    else if (flag === "--always-on") opts.alwaysOn = true;
     else if (["--agent", "--model", "--case", "--repeat", "--jobs", "--skills", "--timeout"].includes(flag)) {
       opts[flag.slice(2)] = argv[++i];
     } else throw new Error(`unknown argument: ${flag}`);
@@ -32,7 +33,17 @@ function parseArgs(argv) {
   opts.jobs = Math.max(1, Number(opts.jobs));
   opts.timeout = Number(opts.timeout);
   opts.skills = resolve(opts.skills);
+  if (opts.alwaysOn) opts.alwaysOn = readAlwaysOn(opts.skills);
   return opts;
+}
+
+// The instruction users are told to paste: the first markdown block of the
+// pack's docs/always-on.md, so runs measure the published text.
+function readAlwaysOn(skills) {
+  const path = join(skills, "..", "docs", "always-on.md");
+  const block = /```markdown\n([\s\S]*?)```/.exec(readFileSync(path, "utf8"));
+  if (!block) throw new Error(`no markdown block in ${path}`);
+  return block[1];
 }
 
 async function loadCases(filter) {
@@ -63,7 +74,7 @@ function runBuiltin(agent, kase, ws, markers) {
   const output = readFileSync(join(ref, "output.md"), "utf8").replace(
     /\{\{marker:([\w-]+)\}\}/g,
     (_, name) => markers[name] ?? "",
-  );
+  ).replaceAll("{{head}}", sh("git", ["rev-parse", "--short", "HEAD"], { cwd: ws }).stdout.trim());
   return { output, status: 0 };
 }
 
@@ -83,11 +94,13 @@ async function runExternal(def, prompt, ws, opts) {
   const traced =
     def.trace === "claude-stream-json" ? parseClaudeStream(r.stdout)
     : def.trace === "opencode-json" ? parseOpencodeJson(r.stdout)
+    : def.trace === "copilot-json" ? parseCopilotJson(r.stdout)
     : null;
   return {
     output: traced ? traced.output : r.stdout,
     ...(traced && { raw: r.stdout }),
     toolCalls: traced?.toolCalls,
+    model: traced?.model,
     status: r.status,
     stderr: r.stderr.slice(-4000),
     timedOut: r.timedOut,
@@ -114,12 +127,16 @@ function parseClaudeStream(stdout) {
     .filter(Boolean);
   const result = events.findLast((e) => e.type === "result");
   if (!result) return null;
+  // A call made inside a subagent names the call that started the subagent.
   const toolCalls = events
     .filter((e) => e.type === "assistant")
-    .flatMap((e) => e.message?.content ?? [])
-    .filter((b) => b.type === "tool_use")
-    .map((b) => ({ name: b.name, input: b.input }));
-  return { output: result.result ?? "", toolCalls };
+    .flatMap((e) =>
+      (e.message?.content ?? [])
+        .filter((b) => b.type === "tool_use")
+        .map((b) => ({ name: b.name, input: b.input, subagent: Boolean(e.parent_tool_use_id) })),
+    );
+  const model = events.find((e) => e.type === "system" && e.subtype === "init")?.model;
+  return { output: result.result ?? "", toolCalls, model };
 }
 
 // opencode's `run --format json` output: one event per line. The final
@@ -149,6 +166,30 @@ function parseOpencodeJson(stdout) {
   return { output, toolCalls };
 }
 
+// Copilot CLI's `--output-format json` output: one event per line. With no
+// --model, Copilot's Auto mode picks one per session, so the model is read
+// from the events.
+function parseCopilotJson(stdout) {
+  const events = stdout
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  if (!events.length) return null;
+  const output = events.findLast((e) => e.type === "assistant.message" && e.data?.content?.trim())?.data.content ?? "";
+  const toolCalls = events
+    .filter((e) => e.type === "tool.execution_start")
+    .map((e) => ({ name: e.data.toolName, input: e.data.arguments, subagent: Boolean(e.agentId) }));
+  const model = events.find((e) => e.type === "model.call_start")?.data.model;
+  return { output, toolCalls, model };
+}
+
 // Skills an agent loaded, from its tool calls: the Skill tool, or reading a
 // SKILL.md directly.
 function skillsFromTrace(toolCalls, installed) {
@@ -171,6 +212,7 @@ async function runCase(kase, agentName, agentDef, opts) {
     skill,
     skillsDir: opts.skills,
     route: Boolean(kase.route),
+    alwaysOn: opts.alwaysOn,
   });
   try {
     // A routing case names no skill: the agent must pick one from the
@@ -181,10 +223,14 @@ async function runCase(kase, agentName, agentDef, opts) {
       "\n" +
       UNATTENDED;
     const run = agentDef ? await runExternal(agentDef, prompt, ws, opts) : runBuiltin(agentName, kase, ws, markers);
-    const traced = run.toolCalls ? skillsFromTrace(run.toolCalls, Object.keys(markers)) : undefined;
-    const ctx = createContext({ ws, startSha, output: run.output, markers, traced });
+    const installed = Object.keys(markers);
+    const traced = run.toolCalls ? skillsFromTrace(run.toolCalls, installed) : undefined;
+    const tracedMain = run.toolCalls?.some((t) => t.subagent)
+      ? skillsFromTrace(run.toolCalls.filter((t) => !t.subagent), installed)
+      : undefined;
+    const ctx = createContext({ ws, startSha, output: run.output, markers, traced, tracedMain });
     const checks = [];
-    for (const { name, test } of kase.checks) {
+    for (const { name, test, info } of kase.checks) {
       let pass = false;
       let error;
       try {
@@ -192,12 +238,13 @@ async function runCase(kase, agentName, agentDef, opts) {
       } catch (err) {
         error = err.message;
       }
-      checks.push({ name, pass, ...(error && { error }) });
+      checks.push({ name, pass, ...(info && { info }), ...(error && { error }) });
     }
     // Intent-to-add so new, untracked files show up in the saved patch.
     sh("git", ["add", "-A", "-N"], { cwd: ws });
     const patch = sh("git", ["diff", startSha], { cwd: ws }).stdout;
-    const passed = checks.filter((c) => c.pass).length;
+    const scoredChecks = checks.filter((c) => !c.info);
+    const passed = scoredChecks.filter((c) => c.pass).length;
     // The agent never ran: it exited non-zero within seconds, or reported a
     // usage or rate limit. That is not a model result, so it is not scored.
     const infraError =
@@ -208,11 +255,13 @@ async function runCase(kase, agentName, agentDef, opts) {
     return {
       case: kase.name,
       skill: kase.skill,
-      ...(kase.route && { skillsUsed: [...ctx.skillsUsed], detectedBy: traced ? "trace" : "marker" }),
+      ...(kase.route && { skillsUsed: [...ctx.skillsUsed], skillsByMain: [...ctx.skillsByMain], detectedBy: traced ? "trace" : "marker" }),
       ...(run.toolCalls && { tools: run.toolCalls.map((t) => t.name) }),
       ...(infraError && { infraError: true }),
-      pass: passed === checks.length,
-      score: passed / checks.length,
+      model: run.model ?? opts.model ?? "agent default (not reported)",
+      alwaysOn: Boolean(opts.alwaysOn),
+      pass: passed === scoredChecks.length,
+      score: passed / scoredChecks.length,
       checks,
       changed: ctx.changed,
       ...(run.raw && { raw: run.raw }),
@@ -239,7 +288,7 @@ function writeResults(dir, label, results) {
   }
   const rows = results.map((r) => {
     if (r.infraError) return `| ${r.case} | ERROR | - | agent did not run: ${r.output.trim().slice(0, 80)} |`;
-    const failed = r.checks.filter((c) => !c.pass).map((c) => c.name);
+    const failed = r.checks.filter((c) => !c.pass).map((c) => (c.info ? `(not scored) ${c.name}` : c.name));
     return `| ${r.case} | ${r.pass ? "pass" : "FAIL"} | ${Math.round(r.score * 100)}% | ${failed.join("; ") || "none"} |`;
   });
   const scored = results.filter((r) => !r.infraError);
@@ -248,6 +297,8 @@ function writeResults(dir, label, results) {
   const mean = scored.length ? scored.reduce((sum, r) => sum + r.score, 0) / scored.length : 0;
   const summary = [
     `# ${label}`,
+    "",
+    `Model reported by the agent: ${[...new Set(results.map((r) => r.model))].join(", ")}.`,
     "",
     `Cases passed: **${passed}/${scored.length}**. Mean check score: **${Math.round(mean * 100)}%**.` +
       (errors ? ` **${errors} run(s) not scored:** the agent did not run (limit or crash); re-run them.` : ""),
@@ -271,7 +322,7 @@ async function selftest(opts) {
   for (const kase of cases) {
     const ref = await runCase(kase, "reference", null, opts);
     const nul = await runCase(kase, "null", null, opts);
-    const refFailed = ref.checks.filter((c) => !c.pass).map((c) => c.error ? `${c.name} (${c.error})` : c.name);
+    const refFailed = ref.checks.filter((c) => !c.pass && !c.info).map((c) => c.error ? `${c.name} (${c.error})` : c.name);
     const ok = ref.pass && !nul.pass;
     if (!ok) bad++;
     console.log(
@@ -314,7 +365,7 @@ async function main() {
   // Routing has no baseline: with no skills installed there is nothing to route to.
   const cases = (await loadCases(opts.case)).filter((k) => !(opts.baseline && k.route));
   warnGlobalInstalls(cases);
-  const label = [opts.agent, opts.model, opts.baseline ? "baseline (no skill)" : "with skill"].filter(Boolean).join(" / ");
+  const label = [opts.agent, opts.model, opts.baseline ? "baseline (no skill)" : "with skill", opts.alwaysOn && "always-on"].filter(Boolean).join(" / ");
   const results = [];
   // An agent must work only in its workspace. If one escapes into this
   // repository (a new commit or branch), stop before it does more.
@@ -339,7 +390,7 @@ async function main() {
   await Promise.all(Array.from({ length: Math.min(opts.jobs, queue.length) }, worker));
   if (escaped) throw escaped;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const slug = [opts.agent, opts.model, opts.baseline ? "baseline" : "skill"].filter(Boolean).join("_").replace(/[^\w.-]/g, "-");
+  const slug = [opts.agent, opts.model, opts.baseline ? "baseline" : "skill", opts.alwaysOn && "always-on"].filter(Boolean).join("_").replace(/[^\w.-]/g, "-");
   const dir = join(ROOT, "results", `${stamp}_${slug}`);
   console.log(`\n${writeResults(dir, label, results)}\nResults: ${dir}`);
 }

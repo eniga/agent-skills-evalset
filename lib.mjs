@@ -80,7 +80,7 @@ function installWithMarker(src, dest, name) {
 // committed on main and an overlay committed on a feature branch, and the
 // skill under test installed. With
 // `route`, every skill is installed instead, with markers.
-export function createWorkspace({ fixture = "fixture", base, overlay, skill, skillsDir, route = false }) {
+export function createWorkspace({ fixture = "fixture", base, overlay, skill, skillsDir, route = false, alwaysOn }) {
   const ws = mkdtempSync(join(tmpdir(), "spine-eval-"));
   cpSync(join(ROOT, fixture), ws, { recursive: true });
   git(ws, "init", "-q", "-b", "main");
@@ -121,12 +121,19 @@ export function createWorkspace({ fixture = "fixture", base, overlay, skill, ski
     }
   }
 
+  // The pack's optional always-on instruction, where agents look for one. Like
+  // the skills, it is tooling and git never sees it.
+  if (alwaysOn) {
+    for (const file of ["CLAUDE.md", "AGENTS.md"]) writeFileSync(join(ws, file), alwaysOn);
+    appendFileSync(join(ws, ".git", "info", "exclude"), "/CLAUDE.md\n/AGENTS.md\n");
+  }
+
   const startSha = git(ws, "rev-parse", "HEAD").stdout.trim();
   return { ws, startSha, markers };
 }
 
 // Everything a check may ask about one finished run.
-export function createContext({ ws, startSha, output, markers = {}, traced }) {
+export function createContext({ ws, startSha, output, markers = {}, traced, tracedMain }) {
   const lines = (s) => s.split("\n").filter(Boolean);
   const changed = [
     ...new Set([
@@ -168,6 +175,11 @@ export function createContext({ ws, startSha, output, markers = {}, traced }) {
       ...(traced ?? []),
       ...Object.entries(markers).filter(([, m]) => output.includes(m)).map(([name]) => name),
     ]),
+    // The skills the main agent loaded itself, without those a subagent
+    // loaded. The same as skillsUsed when the trace cannot tell them apart.
+    get skillsByMain() {
+      return tracedMain ?? c.skillsUsed;
+    },
     read,
     exists: (path) => existsSync(join(ws, path)),
     original: (path) => git(ws, "show", `${startSha}:${path}`).stdout,
@@ -222,6 +234,9 @@ export function createContext({ ws, startSha, output, markers = {}, traced }) {
 
 export const check = (name, test) => ({ name, test });
 
+// Reported with the result, but not scored.
+export const info = (kase) => ({ ...kase, info: true });
+
 // Shared checks.
 export const changedNothing = check("changed no file", (c) => c.changed.length === 0);
 export const suitePasses = check("test suite passes", (c) => c.tests().status === 0);
@@ -239,4 +254,6 @@ export const reallyFailing = (tap) =>
 export const routedTo = (skill) => check(`loads ${skill}`, (c) => c.skillsUsed.has(skill));
 export const notRoutedTo = (...skills) =>
   check(`does not load ${skills.join(" or ")}`, (c) => skills.every((s) => !c.skillsUsed.has(s)));
+export const mainNotRoutedTo = (...skills) =>
+  check(`main agent does not load ${skills.join(" or ")}`, (c) => skills.every((s) => !c.skillsByMain.has(s)));
 export const routedNowhere = check("loads no skill", (c) => c.skillsUsed.size === 0);

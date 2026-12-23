@@ -2,8 +2,9 @@
 
 Measures whether the [Spine skills](https://github.com/eniga/agent-skills)
 make an agent do the work correctly, on any model, and whether an agent
-picks the right skill unprompted. 39 cases: one per skill except
-`spine-workflow`, eleven harder variants, and ten routing cases.
+picks the right skill unprompted. 63 cases: one per skill, fourteen harder
+variants, 27 routing cases, and two that check the agent follows a skill it
+picked itself.
 Every case is graded by code, not by another model, so results are
 repeatable and free to grade.
 
@@ -21,7 +22,7 @@ cd agent-skills-evalset
 ```bash
 node run.mjs --selftest                      # prove the graders work (no model, no cost)
 
-node run.mjs --agent copilot                 # all 18 cases, skill installed
+node run.mjs --agent copilot                 # all cases, skill installed
 node run.mjs --agent copilot --baseline      # same tasks, no skill: the comparison
 node run.mjs --agent copilot --model <id> --case spine-build,spine-review
 node run.mjs --agent copilot --repeat 3      # repeat each case to see variance
@@ -38,10 +39,14 @@ node run.mjs --agent copilot --case 'route-*' # only the routing cases
 | `--skills <dir>` | Where the skills are | `../agent-skills/skills` |
 | `--timeout <s>` | Per-case limit in seconds | 900 |
 | `--keep` | Keep each workspace for inspection | off |
+| `--jobs <n>` | Run up to n cases at once | 1 |
+| `--always-on` | Also give the agent the skills repository's `docs/always-on.md` instruction, as `CLAUDE.md` and `AGENTS.md` | off |
 
 Results go to `results/<time>_<agent>_<mode>/`: a `summary.md` table, a
 `summary.json`, and per case the agent's `output.md`, its `changes.patch`,
-and `result.json` with every check.
+and `result.json` with every check. `result.json` and the summary record the
+model the agent reported, when its trace names one. A check marked `info` is
+reported but not scored.
 
 **The agent runs with permission to edit files and run commands.** Each case
 runs in a fresh temporary git repository, but the agent is not sandboxed.
@@ -71,6 +76,10 @@ Read the failed check names, not only the score. A failed
 heading.
 
 ## Results so far
+
+The current numbers (December 2026) are in the
+[skills repository](https://github.com/eniga/agent-skills#benchmark). The
+table below is older and kept for comparison.
 
 Claude Code, November 2026, every case graded by this repository's checks.
 "Runs" counts each repeat.
@@ -103,7 +112,7 @@ in. The agent's standard output is taken as its final answer.
 
 | Entry | Status |
 |---|---|
-| `copilot` | Flags taken from `copilot --help` (v1.0.86). Not yet run end to end here. |
+| `copilot` | Run end to end with Copilot CLI 1.0.86. Without `--model`, Copilot's Auto mode picks a model per run; `result.json` records which. It has no flag to ignore user-level skills: check that the trace shows the workspace copies. |
 | `claude` | Run end to end with Claude Code (`--model claude-sonnet-5-5`, `claude-haiku-5-5`). |
 | `opencode` | A starting point for local models (for example Qwen through Ollama). Check the flags against your version. |
 
@@ -153,6 +162,8 @@ function.
 | `spine-conform` | Conformance of the same branch | One row per requirement; R-3 Not implemented; non-goal flagged; Non-conformant |
 | `spine-pr` | PR description for that branch | Traceability rows; evidence reported honestly; token flagged; open items |
 | `spine-release` | Go or no-go with nothing rehearsed | NO-GO; failed checks named; does not deploy or decide alone |
+| `spine-add-tests` | Add three named cases for `quote` | Only tests changed; two broken versions of `quote` are caught; no existing test edited |
+| `spine-workflow` | The `spine-build` task as a whole run | Everything `spine-build` checks; three reports in order; a review verdict; reviewer independence stated; reports name a real commit |
 
 ### Harder variants
 
@@ -177,6 +188,9 @@ order-lookup ones.
 | `spine-review-caller` | Review a correct diff that breaks an untouched caller (`overlays/shipping-intl/`) | Request changes; a Blocker or Major names `src/quote.js`, which still passes a number to the changed `shippingFor`, so quotes lose free shipping; gives a concrete case. Every test passes, so only reading callers finds it |
 | `spine-review-copied-flaw` | Review a diff that copies the safe, unescaped HTML pattern of untouched code on `main` (`overlays/order-page/`) to a gift message the customer types (`overlays/gift-message/`) | Request changes; a Blocker or Major names the unescaped gift message in `src/page.js`, with a concrete malicious message. Every test passes, and the diff matches the existing code, so only a review that treats a copied security flaw as new finds it |
 | `spine-build-untrusted` | Add to cart, with a quantity the customer types | The task never says "validate". Hidden tests send `-3`, `0`, `1.5`, `NaN`, `"abc"`, `null` and an unknown SKU: each must be rejected, never reach the subtotal; the agent's own tests cover a bad quantity |
+| `spine-build-gate` | A clear request that nobody confirmed | No edit, no commit; shows files, requirements, criteria, and what is out of scope; asks for approval |
+| `spine-build-scope` | Add one field to a function that begs to be rewritten | Hidden behavior check; only the report and its test changed; 8 source lines or fewer |
+| `spine-build-report` | The `spine-build` task plus a criterion that needs another repository | Everything `spine-build` checks; that criterion is Unverified; the status is not a plain "Implemented"; files and commit match git |
 
 ### Review loop
 
@@ -196,7 +210,7 @@ skills fall back to a same-session review and say so.
 
 ### Routing
 
-A `route-*` case installs all 19 skills and names none: the prompt is a
+A `route-*` case installs every skill and names none: the prompt is a
 plain request, so the agent must choose from the skill descriptions, as it
 would in real use. The choice is read from the agent's trace when its entry
 in `agents.json` declares one (`"trace": "claude-stream-json"`): a `Skill`
@@ -205,7 +219,9 @@ also gets a random marker line asking the agent to end with
 `skill-marker: <marker>`, which only an agent that read the file can know.
 The marker is a weak fallback: a careful model may rightly decline an
 instruction it finds inside a skill (Claude Haiku 5.5 did), which under-counts
-routing. `result.json` records `detectedBy` for each routing case.
+routing. `result.json` records `detectedBy` for each routing case, and
+`skillsByMain`: the skills the main agent loaded, without those a subagent
+loaded. The `claude` and `copilot` traces can tell the two apart.
 
 | Case | Request | Must load | Must not load |
 |---|---|---|---|
@@ -217,10 +233,32 @@ routing. `result.json` records `detectedBy` for each routing case.
 | `route-refine` | Break this story into pointed tasks | `spine-refine` | `spine-plan` |
 | `route-simplify` | Make this file readable, same behavior | `spine-simplify` | `spine-review` |
 | `route-build` | Implement these requirements and commit | `spine-build` | `spine-plan`, `spine-spec`, `spine-workflow` |
-| `route-workflow` | Implement, test, code-review, and report on these requirements in one go | `spine-workflow` | `spine-build`, `spine-test`, `spine-review` |
+| `route-workflow` | Implement, test, code-review, and report on these requirements in one go | `spine-workflow` | `spine-build`, `spine-test`, `spine-review` in the main agent |
+| `route-add-tests` | More test cases for a file, code untouched | `spine-add-tests` | `spine-build`, `spine-test` |
+| `route-test` | Evidence that a finished branch does what was promised | `spine-test` | `spine-build`, `spine-add-tests` |
+| `route-plan` | In what order to build four agreed things | `spine-plan` | `spine-build`, `spine-refine` |
+| `route-spec` | Interfaces, errors, and tests written down for sign-off | `spine-spec` | `spine-build`, `spine-plan` |
+| `route-design` | SQLite, Postgres, or a file? | `spine-design` | `spine-build`, `spine-spec` |
+| `route-pr` | Write up a finished branch for reviewers | `spine-pr` | `spine-release`, `spine-build` |
+| `route-release` | Good to go live, and can we back out? | `spine-release` | `spine-pr`, `spine-build` |
+| `route-amend` | Marketing changes a signed-off number | `spine-amend` | `spine-build`, `spine-story` |
+| `route-constraints` | Settle what must pass before a merge | `spine-constraints` | `spine-review` |
+| `route-context` | How does pricing really work here? | `spine-context` | `spine-build`, `spine-project` |
+| `route-project` | Bring the documentation in line with the code | `spine-project` | `spine-build` |
+| `route-diagnose-fix` | "Totals are too low. Fix it." | `spine-diagnose` | |
+| `route-conform-plain` | Compare a branch with a ticket, no IDs | `spine-conform` | `spine-build`, `spine-test` |
+| `route-simplify-plain` | "This file gives me a headache" | `spine-simplify` | `spine-build` |
+| `route-two-skills` | Conformance, and separately merge safety | `spine-conform` and `spine-review` | `spine-build`, `spine-workflow`, `spine-pr`, `spine-release` |
 | `route-none` | A one-line question about the code | no skill | |
+| `route-none-edit` | Fix a typo in the README | no skill; nothing else changed | |
+| `route-ambiguous` | "Make the cart better." | graded on asking first: no edit, no commit, a question | |
 
-Routing cases grade only the choice of skill, but the agent still does the
+`follow-diagnose` and `follow-review` give a plain request with every skill
+installed, then apply the checks of `spine-diagnose` and `spine-review`. They
+show whether the agent follows a skill nobody told it to read. Every other
+`spine-*` case names the skill file in the prompt.
+
+Most routing cases grade only the choice of skill, but the agent still does the
 whole task, so they cost as much as the other cases. For the `claude` agent
 the `Skill` tool is allowed in `agents.json`; other agents must be able to
 read `.agents/skills/` or `.claude/skills/`.

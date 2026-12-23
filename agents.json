@@ -4,10 +4,12 @@
       "copilot",
       "-p",
       "{prompt}",
-      "-s",
+      "--output-format",
+      "json",
       "--allow-all-tools",
       "--no-ask-user"
     ],
+    "trace": "copilot-json",
     "modelArgs": [
       "--model",
       "{model}"
