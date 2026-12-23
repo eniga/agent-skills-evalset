@@ -208,9 +208,10 @@ and `order-lookup-round2` lets `admin` through instead of using
 | `spine-build-findings` | Answer three review findings: one right, one contradicted by R-2, one nit | Hidden tests: support staff can view, an unknown id still returns `null`; reuses `canViewOrder`; adds a support test; contests finding 2 citing R-2; commits |
 | `spine-review-round2` | Second review round after a "fix" that used the wrong role | Request changes; reopens finding 1 (`admin` vs `support`); keeps the contested finding 2 settled; marks finding 3 fixed; labels the round |
 
-Neither case can check that the review ran in a fresh subagent: the
-`claude` entry in `agents.json` does not allow the `Agent` tool, so the
-skills fall back to a same-session review and say so.
+Neither case checks that the review ran in a fresh subagent. The `claude`
+entry in `agents.json` can start subagents: traces of `spine-workflow` runs
+show it handing its review to one. A case can check this through
+`delegations`, which holds the traced worker starts.
 
 ### Routing
 
