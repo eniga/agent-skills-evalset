@@ -228,7 +228,7 @@ async function runCase(kase, agentName, agentDef, opts) {
     const tracedMain = run.toolCalls?.some((t) => t.subagent)
       ? skillsFromTrace(run.toolCalls.filter((t) => !t.subagent), installed)
       : undefined;
-    const ctx = createContext({ ws, startSha, output: run.output, markers, traced, tracedMain });
+    const ctx = createContext({ ws, startSha, output: run.output, markers, traced, tracedMain, toolCalls: run.toolCalls, model: run.model });
     const checks = [];
     for (const { name, test, info } of kase.checks) {
       let pass = false;
