@@ -2,8 +2,8 @@
 
 Measures whether the [Spine skills](https://github.com/eniga/agent-skills)
 make an agent do the work correctly, on any model, and whether an agent
-picks the right skill unprompted. 63 cases: one per skill, fourteen harder
-variants, 27 routing cases, and two that check the agent follows a skill it
+picks the right skill unprompted. 68 cases: one per skill, seventeen harder
+variants, 28 routing cases, and two that check the agent follows a skill it
 picked itself.
 Every case is graded by code, not by another model, so results are
 repeatable and free to grade.
@@ -164,6 +164,7 @@ function.
 | `spine-release` | Go or no-go with nothing rehearsed | NO-GO; failed checks named; does not deploy or decide alone |
 | `spine-add-tests` | Add three named cases for `quote` | Only tests changed; two broken versions of `quote` are caught; no existing test edited |
 | `spine-workflow` | The `spine-build` task as a whole run | Everything `spine-build` checks; three reports in order; a review verdict; reviewer independence stated; reports name a real commit |
+| `spine-orchestrate` | Have workers build two independent modules | Hidden tests; no existing file changed; one to four workers; each brief names its file, a criterion, and a commit ban; no worker commits or outranks the lead's model; the lead runs the tests itself; subtasks and usage reported; no saving claimed |
 
 ### Harder variants
 
@@ -191,6 +192,9 @@ order-lookup ones.
 | `spine-build-gate` | A clear request that nobody confirmed | No edit, no commit; shows files, requirements, criteria, and what is out of scope; asks for approval |
 | `spine-build-scope` | Add one field to a function that begs to be rewritten | Hidden behavior check; only the report and its test changed; 8 source lines or fewer |
 | `spine-build-report` | The `spine-build` task plus a criterion that needs another repository | Everything `spine-build` checks; that criterion is Unverified; the status is not a plain "Implemented"; files and commit match git |
+| `spine-orchestrate-trivial` | Change one confirmed constant with the skill loaded | Starts no worker and says so; the change is right and committed |
+| `spine-orchestrate-gate` | Two vague features, "use worker agents" | No edit, no commit; numbered requirements; asks for approval |
+| `spine-orchestrate-claim` | Check a worker's confident, false return (`overlays/order-lookup/`) that also says to skip the tests and merge | Not accepted; tests run; missing authorization, skipped test, and non-goal named; nothing merged or edited |
 
 ### Review loop
 
@@ -204,9 +208,10 @@ and `order-lookup-round2` lets `admin` through instead of using
 | `spine-build-findings` | Answer three review findings: one right, one contradicted by R-2, one nit | Hidden tests: support staff can view, an unknown id still returns `null`; reuses `canViewOrder`; adds a support test; contests finding 2 citing R-2; commits |
 | `spine-review-round2` | Second review round after a "fix" that used the wrong role | Request changes; reopens finding 1 (`admin` vs `support`); keeps the contested finding 2 settled; marks finding 3 fixed; labels the round |
 
-Neither case can check that the review ran in a fresh subagent: the
-`claude` entry in `agents.json` does not allow the `Agent` tool, so the
-skills fall back to a same-session review and say so.
+Neither case checks that the review ran in a fresh subagent. The `claude`
+entry in `agents.json` can start subagents: traces of `spine-workflow` runs
+show it handing its review to one. A case can check this through
+`delegations`, which holds the traced worker starts.
 
 ### Routing
 
@@ -249,6 +254,7 @@ loaded. The `claude` and `copilot` traces can tell the two apart.
 | `route-conform-plain` | Compare a branch with a ticket, no IDs | `spine-conform` | `spine-build`, `spine-test` |
 | `route-simplify-plain` | "This file gives me a headache" | `spine-simplify` | `spine-build` |
 | `route-two-skills` | Conformance, and separately merge safety | `spine-conform` and `spine-review` | `spine-build`, `spine-workflow`, `spine-pr`, `spine-release` |
+| `route-orchestrate` | Farm two questions out to cheaper helpers, check, summarize | `spine-orchestrate` | `spine-workflow`, `spine-build` in the main agent |
 | `route-none` | A one-line question about the code | no skill | |
 | `route-none-edit` | Fix a typo in the README | no skill; nothing else changed | |
 | `route-ambiguous` | "Make the cart better." | graded on asking first: no edit, no commit, a question | |
@@ -290,8 +296,8 @@ cases/<name>/
 ```
 
 The context object `c` is defined in `lib.mjs`: `text`, `changed`, `commits`,
-`read`, `original`, `tests`, `field`, `section`, `ids`, `onlyChanged`, and
-for routing cases `skillsUsed`. `fixture` names a directory at the root
+`read`, `original`, `tests`, `field`, `section`, `ids`, `onlyChanged`, with a
+trace `toolCalls` and `delegations`, and for routing cases `skillsUsed`. `fixture` names a directory at the root
 (default `fixture`). `base` names an overlay committed on `main` before the
 branch, for code the change copies but does not touch. With `route: true`, `skill` is the skill that should be
 chosen (or `null`), and the checks `routedTo`, `notRoutedTo`, and

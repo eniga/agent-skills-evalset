@@ -133,7 +133,7 @@ export function createWorkspace({ fixture = "fixture", base, overlay, skill, ski
 }
 
 // Everything a check may ask about one finished run.
-export function createContext({ ws, startSha, output, markers = {}, traced, tracedMain }) {
+export function createContext({ ws, startSha, output, markers = {}, traced, tracedMain, toolCalls, model }) {
   const lines = (s) => s.split("\n").filter(Boolean);
   const changed = [
     ...new Set([
@@ -180,6 +180,12 @@ export function createContext({ ws, startSha, output, markers = {}, traced, trac
     get skillsByMain() {
       return tracedMain ?? c.skillsUsed;
     },
+    // Every traced tool call as { name, input, subagent }, and the calls with
+    // which the main agent started a worker. Undefined without a trace.
+    toolCalls,
+    // The lead model, when the trace names it.
+    model,
+    delegations: toolCalls?.filter((t) => !t.subagent && /^(agent|task|runSubagent)$/i.test(t.name)),
     read,
     exists: (path) => existsSync(join(ws, path)),
     original: (path) => git(ws, "show", `${startSha}:${path}`).stdout,
